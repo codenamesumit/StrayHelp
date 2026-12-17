@@ -7,7 +7,7 @@ import com.strayhelp.backend.model.Role;
 import com.strayhelp.backend.model.User;
 import com.strayhelp.backend.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,7 +18,7 @@ import java.util.Locale;
 public class UserService {
 
     private final UserRepository userRepository;
-    private final BCryptPasswordEncoder passwordEncoder;   // bean from PasswordConfig
+    private final PasswordEncoder passwordEncoder;   // bean from PasswordConfig
 
     @Transactional
     public UserResponse register(RegisterRequest request) {
@@ -48,17 +48,6 @@ public class UserService {
         // race fails inside this call and createdAt is populated for the response.
         User saved = userRepository.saveAndFlush(user);
 
-        return toResponse(saved);
-    }
-
-    private UserResponse toResponse(User user) {
-        UserResponse response = new UserResponse();
-        response.setId(user.getId());
-        response.setName(user.getName());
-        response.setEmail(user.getEmail());
-        response.setPhone(user.getPhone());
-        response.setRole(user.getRole());
-        response.setCreatedAt(user.getCreatedAt());
-        return response;
+        return UserResponse.from(saved);
     }
 }

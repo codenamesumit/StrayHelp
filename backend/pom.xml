@@ -35,23 +35,19 @@
 			<artifactId>spring-boot-starter-data-jpa</artifactId>
 		</dependency>
 
-		<!-- TEMPORARILY DISABLED until Phase 4 (JWT + Spring Security).
-		Security on the classpath locks every endpoint behind HTTP Basic auth,
-		which blocks Postman testing in Phases 1-3.
-
+		<!-- Phase 4: Spring Security. On the classpath it secures EVERY endpoint
+		by default; SecurityConfig then opens up the public ones explicitly. -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-security</artifactId>
 		</dependency>
-
-		-->
-		<!-- Phase 3: ONLY the crypto module of Spring Security, for BCryptPasswordEncoder.
-		It is a plain library (no auto-configuration, no filters), so unlike the
-		security starter above it does NOT lock endpoints. Version comes from
-		Spring Boot's dependency management, so none is given here. -->
+		<!-- OAuth2 resource server = "validate Bearer tokens on each request".
+		Brings Nimbus JOSE+JWT, used by NimbusJwtEncoder/NimbusJwtDecoder, so no
+		third-party JWT library (jjwt) is needed. Boot 4.1 name; the old
+		spring-boot-starter-oauth2-resource-server is deprecated in favour of it. -->
 		<dependency>
-			<groupId>org.springframework.security</groupId>
-			<artifactId>spring-security-crypto</artifactId>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -78,15 +74,14 @@
 			<scope>test</scope>
 		</dependency>
 
-		<!-- TEMPORARILY DISABLED until Phase 4 - pairs with the security starter above.
-
+		<!-- Security test support: brings spring-security-test (jwt(), user()
+		request post-processors for MockMvc) plus Boot 4's test wiring that applies
+		the security filter chain inside @WebMvcTest. -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-security-test</artifactId>
 			<scope>test</scope>
 		</dependency>
-
-		-->
 
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

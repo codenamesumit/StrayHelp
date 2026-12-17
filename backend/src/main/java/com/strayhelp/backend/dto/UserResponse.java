@@ -1,6 +1,7 @@
 package com.strayhelp.backend.dto;
 
 import com.strayhelp.backend.model.Role;
+import com.strayhelp.backend.model.User;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -20,4 +21,17 @@ public class UserResponse {
     private String phone;
     private Role role;
     private Instant createdAt;
+
+    // Entity -> DTO mapping in one place, shared by UserService (register)
+    // and AuthService (login) so the two can't drift apart.
+    public static UserResponse from(User user) {
+        UserResponse response = new UserResponse();
+        response.setId(user.getId());
+        response.setName(user.getName());
+        response.setEmail(user.getEmail());
+        response.setPhone(user.getPhone());
+        response.setRole(user.getRole());
+        response.setCreatedAt(user.getCreatedAt());
+        return response;
+    }
 }
