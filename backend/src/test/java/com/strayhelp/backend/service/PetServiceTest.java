@@ -28,6 +28,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.access.AccessDeniedException;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -88,17 +89,42 @@ class PetServiceTest {
     @Test
     void create_setsReporterFromCaller_andExposesOnlyIdAndName() {
         when(userRepository.getReferenceById(asha.getId())).thenReturn(asha);
-        when(petRepository.save(any(Pet.class))).thenAnswer(inv -> inv.getArgument(0));
+        stubSaveAndFlush();
 
         PetResponse response = petService.create(validRequest(), ashaCaller);
 
         ArgumentCaptor<Pet> saved = ArgumentCaptor.forClass(Pet.class);
-        verify(petRepository).save(saved.capture());
+        verify(petRepository).saveAndFlush(saved.capture());
         assertThat(saved.getValue().getReportedBy()).isSameAs(asha);
         assertThat(saved.getValue().getStatus()).isEqualTo(PetStatus.REPORTED);
 
         assertThat(response.getReportedBy().getId()).isEqualTo(asha.getId());
         assertThat(response.getReportedBy().getName()).isEqualTo("Asha");
+    }
+
+    @Test
+    void create_returnsTimestampsSetDuringFlush() {
+        when(userRepository.getReferenceById(asha.getId())).thenReturn(asha);
+        // Simulate what Hibernate does when the INSERT is flushed: generate
+        // the id and fill @CreationTimestamp/@UpdateTimestamp on the entity.
+        // A mock can't run real Hibernate, so this test proves the other half:
+        // create() flushes and builds the response from the flushed entity.
+        Instant now = Instant.now();
+        when(petRepository.saveAndFlush(any(Pet.class))).thenAnswer(inv -> {
+            Pet p = inv.getArgument(0);
+            p.setId(UUID.randomUUID());
+            p.setCreatedAt(now);
+            p.setUpdatedAt(now);
+            return p;
+        });
+
+        PetResponse response = petService.create(validRequest(), ashaCaller);
+
+        assertThat(response.getId()).isNotNull();
+        assertThat(response.getCreatedAt()).isEqualTo(now);
+        assertThat(response.getUpdatedAt()).isEqualTo(now);
+        // plain save() would defer the INSERT (and the timestamps) to commit
+        verify(petRepository, never()).save(any(Pet.class));
     }
 
     // ---------- update (PUT) ----------

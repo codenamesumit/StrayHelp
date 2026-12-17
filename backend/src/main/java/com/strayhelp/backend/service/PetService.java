@@ -83,10 +83,15 @@ public class PetService {
         // just the id, without a SELECT: we only need the foreign key value.
         pet.setReportedBy(userRepository.getReferenceById(caller.id()));
 
-        // id, createdAt, updatedAt are left unset here on purpose:
-        // @GeneratedValue and Hibernate's @CreationTimestamp/@UpdateTimestamp
-        // fill them in during this save() call.
-        Pet saved = petRepository.save(pet);
+        // id, createdAt, updatedAt are left unset here on purpose: Hibernate
+        // fills them in. The id is generated as soon as the pet is persisted,
+        // but @CreationTimestamp/@UpdateTimestamp are only set when the INSERT
+        // actually runs. With plain save() that INSERT waits until the
+        // transaction commits - AFTER toResponse() below - so the response
+        // would show createdAt/updatedAt as null even though the database row
+        // has them. saveAndFlush() runs the INSERT right now (same reason as
+        // in updatePet()), so the timestamps are populated before mapping.
+        Pet saved = petRepository.saveAndFlush(pet);
 
         return toResponse(saved);
     }
