@@ -1,6 +1,9 @@
 package com.strayhelp.backend.exception;
 
+import com.strayhelp.backend.model.User;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.context.MessageSourceResolvable;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -28,6 +31,27 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(PetNotFoundException.class)
     public ResponseEntity<String> handleNotFound(PetNotFoundException ex) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
+    }
+
+    // 409 Conflict = the request is valid but clashes with existing data.
+    @ExceptionHandler(EmailAlreadyExistsException.class)
+    public ResponseEntity<Map<String, String>> handleEmailExists(EmailAlreadyExistsException ex) {
+        return emailConflict();
+    }
+
+    // Safety net for the race UserService's existsByEmail() check can't catch:
+    // two registrations with the same email at the same moment. The second
+    // INSERT violates the uk_app_user_email unique constraint, Hibernate
+    // throws its ConstraintViolationException, and Spring wraps it in
+    // DataIntegrityViolationException. We only turn THAT constraint into a
+    // 409; any other integrity error is a real bug, so we rethrow it and
+    // Spring answers 500 as usual.
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Map<String, String>> handleDataIntegrity(DataIntegrityViolationException ex) {
+        if (isEmailUniqueViolation(ex)) {
+            return emailConflict();
+        }
+        throw ex;
     }
 
     // Spring throws MethodArgumentNotValidException when an @Valid
@@ -99,6 +123,26 @@ public class GlobalExceptionHandler {
         }
 
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    }
+
+    // Walks the "caused by" chain looking for Hibernate's
+    // ConstraintViolationException and compares the constraint name.
+    // Falls back to searching the message text, in case the driver
+    // didn't report the name.
+    private boolean isEmailUniqueViolation(DataIntegrityViolationException ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof ConstraintViolationException cve
+                    && User.EMAIL_UNIQUE_CONSTRAINT.equalsIgnoreCase(cve.getConstraintName())) {
+                return true;
+            }
+        }
+        String message = ex.getMostSpecificCause().getMessage();
+        return message != null && message.toLowerCase().contains(User.EMAIL_UNIQUE_CONSTRAINT);
+    }
+
+    // Generic message on purpose - no need to echo the email back.
+    private ResponseEntity<Map<String, String>> emailConflict() {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", "Email already registered"));
     }
 
     // For enum types, append " Allowed values: [A, B, C]" so the client
