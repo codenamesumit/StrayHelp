@@ -1,14 +1,23 @@
 package com.strayhelp.backend.exception;
 
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.exc.InvalidFormatException;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 // @RestControllerAdvice is a global catch-all across all controllers; this
 // maps PetNotFoundException to HTTP 404 instead of the default 500, keeping
@@ -38,5 +47,71 @@ public class GlobalExceptionHandler {
         }
 
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    }
+
+    // Spring throws HttpMessageNotReadableException when the request body
+    // can't be turned into the DTO at all: broken JSON ({"status": }), an
+    // empty body, or a value Jackson can't convert, e.g. {"status": "FOO"}
+    // for an enum field. Without this handler the client gets Spring's
+    // generic 400 with no hint of what was wrong.
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, String>> handleUnreadableBody(HttpMessageNotReadableException ex) {
+        String message = "Malformed JSON request body";
+
+        // getMostSpecificCause() digs through the wrapped exceptions to the
+        // root Jackson error. InvalidFormatException (Jackson 3 lives in the
+        // tools.jackson.* package) means the JSON was valid but one value had
+        // the wrong format - for enums we list the allowed values.
+        if (ex.getMostSpecificCause() instanceof InvalidFormatException ife) {
+            String field = ife.getPath().stream()
+                    .map(JacksonException.Reference::getPropertyName)
+                    .filter(name -> name != null)
+                    .collect(Collectors.joining("."));
+            message = "Invalid value '" + ife.getValue() + "' for field '" + field + "'"
+                    + allowedValuesHint(ife.getTargetType());
+        }
+
+        return badRequest(message);
+    }
+
+    // Thrown when a path variable or query parameter can't be converted to
+    // its Java type: /api/pets/not-a-uuid, ?status=FOO, ?page=abc.
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, String>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        String message = "Invalid value '" + ex.getValue() + "' for parameter '" + ex.getName() + "'"
+                + allowedValuesHint(ex.getRequiredType());
+        return badRequest(message);
+    }
+
+    // Thrown when a constraint placed directly on a controller method
+    // parameter fails, e.g. @Min(0) on "page" with ?page=-1. (Constraints
+    // inside an @Valid @RequestBody DTO raise MethodArgumentNotValidException
+    // instead - handled above.)
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<Map<String, String>> handleMethodValidation(HandlerMethodValidationException ex) {
+        Map<String, String> errors = new LinkedHashMap<>();
+
+        for (ParameterValidationResult result : ex.getParameterValidationResults()) {
+            String param = result.getMethodParameter().getParameterName();
+            for (MessageSourceResolvable error : result.getResolvableErrors()) {
+                errors.putIfAbsent(param, error.getDefaultMessage());
+            }
+        }
+
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    }
+
+    // For enum types, append " Allowed values: [A, B, C]" so the client
+    // knows what to send instead; for anything else, add nothing.
+    private String allowedValuesHint(Class<?> type) {
+        if (type != null && type.isEnum()) {
+            return ". Allowed values: " + Arrays.toString(type.getEnumConstants());
+        }
+        return "";
+    }
+
+    // Same {"error": "..."} shape for every single-message 400.
+    private ResponseEntity<Map<String, String>> badRequest(String message) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", message));
     }
 }
