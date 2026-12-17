@@ -53,6 +53,9 @@ class PetServiceTest {
         UUID id = UUID.randomUUID();
         Pet existing = samplePet(id);
         when(petRepository.findById(id)).thenReturn(Optional.of(existing));
+        // The mock's saveAndFlush() would return null by default; make it
+        // hand back the same entity it was given, like the real one does.
+        when(petRepository.saveAndFlush(any(Pet.class))).thenAnswer(inv -> inv.getArgument(0));
 
         PetRequest request = new PetRequest();
         request.setName("Bruno");
@@ -71,6 +74,8 @@ class PetServiceTest {
         assertThat(response.getLocation()).isEqualTo("Kothrud, Pune");
         // status is server-owned: a full update must not change it
         assertThat(response.getStatus()).isEqualTo(PetStatus.REPORTED);
+        // saveAndFlush is what makes the response carry the fresh updatedAt
+        verify(petRepository).saveAndFlush(existing);
     }
 
     @Test
@@ -88,12 +93,16 @@ class PetServiceTest {
         UUID id = UUID.randomUUID();
         Pet existing = samplePet(id);
         when(petRepository.findById(id)).thenReturn(Optional.of(existing));
+        // The mock's saveAndFlush() would return null by default; make it
+        // hand back the same entity it was given, like the real one does.
+        when(petRepository.saveAndFlush(any(Pet.class))).thenAnswer(inv -> inv.getArgument(0));
 
         PetResponse response = petService.updateStatus(id, PetStatus.VERIFIED);
 
         assertThat(response.getStatus()).isEqualTo(PetStatus.VERIFIED);
         assertThat(response.getName()).isEqualTo("Sheru");
         assertThat(existing.getStatus()).isEqualTo(PetStatus.VERIFIED);
+        verify(petRepository).saveAndFlush(existing);
     }
 
     @Test

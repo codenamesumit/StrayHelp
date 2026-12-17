@@ -97,8 +97,15 @@ public class PetService {
     // `pet` below is loaded inside that same transaction, Hibernate treats it as
     // a "managed" entity and watches it for changes ("dirty checking"): when the
     // transaction commits, Hibernate compares the entity's current field values
-    // against the ones it loaded and issues an UPDATE for whatever changed —
-    // no explicit petRepository.save(pet) call is needed here.
+    // against the ones it loaded and issues an UPDATE for whatever changed.
+    //
+    // So why call saveAndFlush() at the end anyway? Timing. Without it, the
+    // UPDATE only runs at commit — AFTER this method has already built the
+    // response — so @UpdateTimestamp hasn't fired yet and the client would get
+    // the OLD updatedAt. flush() forces the pending UPDATE to run right now,
+    // inside the transaction; Hibernate sets updatedAt on the entity as part
+    // of it, so toResponse() sees the fresh value. (If the transaction later
+    // rolled back, the flushed UPDATE would be rolled back too.)
     public PetResponse updatePet(UUID id, PetRequest request) {
         Pet pet = petRepository.findById(id)
                 .orElseThrow(() -> new PetNotFoundException("Pet not found: " + id));
@@ -115,12 +122,15 @@ public class PetService {
         pet.setLocation(request.getLocation());
         pet.setContactPhone(request.getContactPhone());
 
-        return toResponse(pet);
+        // Flush now so updatedAt in the response is the new timestamp (see above).
+        Pet saved = petRepository.saveAndFlush(pet);
+
+        return toResponse(saved);
     }
 
     @Transactional
-    // Same load-then-modify + dirty-checking pattern as updatePet(), but only
-    // the status field changes. Phase 5 will add "only ADMIN can set
+    // Same load-modify-saveAndFlush pattern as updatePet(), but only the
+    // status field changes. Phase 5 will add "only ADMIN can set
     // VERIFIED/CLOSED" here; for now any caller may set any status.
     public PetResponse updateStatus(UUID id, PetStatus status) {
         Pet pet = petRepository.findById(id)
@@ -128,7 +138,10 @@ public class PetService {
 
         pet.setStatus(status);
 
-        return toResponse(pet);
+        // Flush now so updatedAt in the response is the new timestamp.
+        Pet saved = petRepository.saveAndFlush(pet);
+
+        return toResponse(saved);
     }
 
     @Transactional
