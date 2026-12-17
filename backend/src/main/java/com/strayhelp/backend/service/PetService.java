@@ -3,10 +3,14 @@ package com.strayhelp.backend.service;
 import com.strayhelp.backend.dto.PageResponse;
 import com.strayhelp.backend.dto.PetRequest;
 import com.strayhelp.backend.dto.PetResponse;
+import com.strayhelp.backend.dto.ReporterResponse;
 import com.strayhelp.backend.exception.PetNotFoundException;
 import com.strayhelp.backend.model.Pet;
 import com.strayhelp.backend.model.PetStatus;
+import com.strayhelp.backend.model.User;
 import com.strayhelp.backend.repository.PetRepository;
+import com.strayhelp.backend.repository.UserRepository;
+import com.strayhelp.backend.security.CurrentUser;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -14,12 +18,14 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 // @Service marks this as a Spring-managed bean in the service layer
@@ -27,7 +33,7 @@ import java.util.UUID;
 @Service
 // @RequiredArgsConstructor (Lombok) generates a constructor with one
 // parameter per "final" field below. Spring sees that single constructor
-// and automatically injects the PetRepository bean into it — this is
+// and automatically injects the repository beans into it — this is
 // "constructor injection", the recommended alternative to @Autowired
 // on a field, because it makes dependencies explicit and the class
 // easy to unit test (just call `new PetService(mockRepository)`).
@@ -38,9 +44,23 @@ public class PetService {
     // pull the whole table in one request.
     static final int MAX_PAGE_SIZE = 50;
 
-    private final PetRepository petRepository;
+    // Statuses only an ADMIN may set: they mean "a moderator checked this"
+    // (VERIFIED) or "this listing is finished/removed" (CLOSED).
+    static final Set<PetStatus> ADMIN_ONLY_STATUSES = Set.of(PetStatus.VERIFIED, PetStatus.CLOSED);
 
-    public PetResponse create(PetRequest request) {
+    private final PetRepository petRepository;
+    private final UserRepository userRepository;
+
+    // AUTHORIZATION lives here, in the service, not only in controllers or
+    // SecurityConfig: SecurityConfig only knows "is there a valid token?",
+    // while "is this YOUR pet?" needs the pet's data. Keeping the rule next
+    // to the data also protects any future caller of these methods
+    // (another controller, a scheduled job) - not just today's endpoints.
+
+    @Transactional
+    // @Transactional also keeps the session open while toResponse() reads
+    // the reporter's name from the lazy User proxy (open-in-view is false).
+    public PetResponse create(PetRequest request, CurrentUser caller) {
         Pet pet = new Pet();
         pet.setName(request.getName());
         pet.setSpecies(request.getSpecies());
@@ -57,6 +77,12 @@ public class PetService {
         // moving it to LISTED/ADOPTED/etc. is a separate, deliberate action.
         pet.setStatus(PetStatus.REPORTED);
 
+        // The reporter is ALWAYS the logged-in caller, taken from the verified
+        // JWT - PetRequest has no reportedBy field, so a client can't post
+        // "as" someone else. getReferenceById() returns a lazy proxy holding
+        // just the id, without a SELECT: we only need the foreign key value.
+        pet.setReportedBy(userRepository.getReferenceById(caller.id()));
+
         // id, createdAt, updatedAt are left unset here on purpose:
         // @GeneratedValue and Hibernate's @CreationTimestamp/@UpdateTimestamp
         // fill them in during this save() call.
@@ -67,29 +93,26 @@ public class PetService {
 
     // Every filter is optional: a null/blank value simply means "don't filter
     // on this". page must already be >= 0 (the controller validates that).
+    // readOnly = true: no writes here, so Hibernate can skip dirty checking.
+    @Transactional(readOnly = true)
     public PageResponse<PetResponse> search(PetStatus status, String species, String location,
                                             int page, int size) {
-        // Clamp size into [1, MAX_PAGE_SIZE] instead of rejecting it — a
-        // too-large size is a harmless mistake, so we quietly cap it.
-        int safeSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
-
-        // PageRequest = "which page, how big, in what order". Newest first.
-        Pageable pageable = PageRequest.of(page, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
-
-        // findAll(spec, pageable) runs two queries: one SELECT ... LIMIT/OFFSET
-        // for this page's rows, and one SELECT COUNT(*) for totalElements.
-        Page<Pet> result = petRepository.findAll(buildFilter(status, species, location), pageable);
-
-        // Page.map() converts each Pet to a PetResponse while keeping the
-        // paging numbers; PageResponse.from() then copies them into our DTO.
-        return PageResponse.from(result.map(this::toResponse));
+        return findPage(buildFilter(status, species, location), page, size);
     }
 
-    public PetResponse getById(UUID id) {
-        Pet pet = petRepository.findById(id)
-                .orElseThrow(() -> new PetNotFoundException("Pet not found: " + id));
+    // GET /api/pets/mine: the caller's own pets, same paging and order.
+    @Transactional(readOnly = true)
+    public PageResponse<PetResponse> findMine(CurrentUser caller, int page, int size) {
+        // WHERE reported_by_id = :callerId  (comparing the FK column only,
+        // so no join to app_user is needed for the filter itself)
+        Specification<Pet> mine = (root, query, cb) ->
+                cb.equal(root.get("reportedBy").get("id"), caller.id());
+        return findPage(mine, page, size);
+    }
 
-        return toResponse(pet);
+    @Transactional(readOnly = true)
+    public PetResponse getById(UUID id) {
+        return toResponse(findPet(id));
     }
 
     @Transactional
@@ -106,9 +129,9 @@ public class PetService {
     // inside the transaction; Hibernate sets updatedAt on the entity as part
     // of it, so toResponse() sees the fresh value. (If the transaction later
     // rolled back, the flushed UPDATE would be rolled back too.)
-    public PetResponse updatePet(UUID id, PetRequest request) {
-        Pet pet = petRepository.findById(id)
-                .orElseThrow(() -> new PetNotFoundException("Pet not found: " + id));
+    public PetResponse updatePet(UUID id, PetRequest request, CurrentUser caller) {
+        Pet pet = findPet(id);
+        requireOwnerOrAdmin(pet, caller);
 
         // Only the client-editable fields are copied over; id, status, and
         // createdAt are server-owned and must survive an update untouched.
@@ -130,11 +153,17 @@ public class PetService {
 
     @Transactional
     // Same load-modify-saveAndFlush pattern as updatePet(), but only the
-    // status field changes. Phase 5 will add "only ADMIN can set
-    // VERIFIED/CLOSED" here; for now any caller may set any status.
-    public PetResponse updateStatus(UUID id, PetStatus status) {
-        Pet pet = petRepository.findById(id)
-                .orElseThrow(() -> new PetNotFoundException("Pet not found: " + id));
+    // status field changes. Two rules:
+    //   VERIFIED / CLOSED -> ADMIN only (even the owner can't verify their own report)
+    //   anything else     -> owner or ADMIN
+    public PetResponse updateStatus(UUID id, PetStatus status, CurrentUser caller) {
+        Pet pet = findPet(id);
+
+        if (ADMIN_ONLY_STATUSES.contains(status)) {
+            requireAdmin(caller);
+        } else {
+            requireOwnerOrAdmin(pet, caller);
+        }
 
         pet.setStatus(status);
 
@@ -151,11 +180,58 @@ public class PetService {
     // id that never existed. Loading it through the same findById()
     // .orElseThrow(PetNotFoundException) lookup as the other methods means
     // an unknown id correctly surfaces as 404 instead of a false success.
-    public void deletePet(UUID id) {
-        Pet pet = petRepository.findById(id)
-                .orElseThrow(() -> new PetNotFoundException("Pet not found: " + id));
+    public void deletePet(UUID id, CurrentUser caller) {
+        Pet pet = findPet(id);
+        requireOwnerOrAdmin(pet, caller);
 
         petRepository.delete(pet);
+    }
+
+    // Shared by search() and findMine().
+    private PageResponse<PetResponse> findPage(Specification<Pet> spec, int page, int size) {
+        // Clamp size into [1, MAX_PAGE_SIZE] instead of rejecting it — a
+        // too-large size is a harmless mistake, so we quietly cap it.
+        int safeSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
+
+        // PageRequest = "which page, how big, in what order". Newest first.
+        Pageable pageable = PageRequest.of(page, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+
+        // findAll(spec, pageable) runs two queries: one SELECT ... LIMIT/OFFSET
+        // for this page's rows (with the reporter joined in, see PetRepository),
+        // and one SELECT COUNT(*) for totalElements.
+        Page<Pet> result = petRepository.findAll(spec, pageable);
+
+        // Page.map() converts each Pet to a PetResponse while keeping the
+        // paging numbers; PageResponse.from() then copies them into our DTO.
+        return PageResponse.from(result.map(this::toResponse));
+    }
+
+    private Pet findPet(UUID id) {
+        return petRepository.findById(id)
+                .orElseThrow(() -> new PetNotFoundException("Pet not found: " + id));
+    }
+
+    // Owner = the user in reportedBy. Pets with no reporter (created before
+    // Phase 5) have no owner, so only an ADMIN can change them.
+    // owner.getId() on a lazy proxy does NOT hit the database: the proxy
+    // already knows its own id.
+    private void requireOwnerOrAdmin(Pet pet, CurrentUser caller) {
+        if (caller.admin()) {
+            return;
+        }
+        User owner = pet.getReportedBy();
+        if (owner != null && owner.getId().equals(caller.id())) {
+            return;
+        }
+        // Spring Security's AccessDeniedException -> 403 {"error":"Access denied"}
+        // via GlobalExceptionHandler.
+        throw new AccessDeniedException("Access denied");
+    }
+
+    private void requireAdmin(CurrentUser caller) {
+        if (!caller.admin()) {
+            throw new AccessDeniedException("Access denied");
+        }
     }
 
     // A Specification is a reusable piece of a WHERE clause, written with the
@@ -212,6 +288,10 @@ public class PetService {
         response.setImageUrl(pet.getImageUrl());
         response.setCreatedAt(pet.getCreatedAt());
         response.setUpdatedAt(pet.getUpdatedAt());
+        // Only {id, name} of the reporter - never email/phone. Reading the
+        // name may load the lazy User, which is why every caller of
+        // toResponse() runs inside a @Transactional method.
+        response.setReportedBy(pet.getReportedBy() == null ? null : ReporterResponse.from(pet.getReportedBy()));
         return response;
     }
 }

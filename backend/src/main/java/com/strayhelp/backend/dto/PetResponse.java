@@ -34,4 +34,5 @@ public class PetResponse {
     private String imageUrl;
     private Instant createdAt;    // server-set timestamp
     private Instant updatedAt;    // server-set timestamp
+    private ReporterResponse reportedBy;  // {id, name} only; null for pets with no owner
 }

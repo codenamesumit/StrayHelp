@@ -54,6 +54,9 @@ public class SecurityConfig {
                 // Rules are checked top to bottom; the first match wins.
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/auth/register", "/api/auth/login").permitAll()
+                        // Must come BEFORE the GET /api/pets/** rule, which would
+                        // otherwise match /api/pets/mine first and make it public.
+                        .requestMatchers(HttpMethod.GET, "/api/pets/mine").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/pets/**").permitAll()
                         // Spring Boot forwards unhandled errors to /error. If that
                         // path were secured, e.g. a 404 for an unknown URL would be

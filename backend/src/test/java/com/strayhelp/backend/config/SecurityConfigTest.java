@@ -13,6 +13,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -35,6 +36,10 @@ class SecurityConfigTest {
             {"species":"Dog","gender":"MALE","size":"MEDIUM",
              "description":"Friendly","location":"Pune","contactPhone":"+919876543210"}
             """;
+
+    // jwt() defaults the "sub" claim to "user"; our controllers parse sub as
+    // the user's UUID, so tests set a real UUID like a genuine token would have.
+    private static final String USER_ID = UUID.randomUUID().toString();
 
     @Autowired
     private MockMvc mockMvc;
@@ -74,8 +79,25 @@ class SecurityConfigTest {
         // principal on the request, skipping signature checks. No CSRF token
         // is sent, which also proves CSRF is disabled.
         mockMvc.perform(post("/api/pets")
-                        .with(jwt().jwt(j -> j.claim("role", "USER")))
+                        .with(jwt().jwt(j -> j.subject(USER_ID).claim("role", "USER")))
                         .contentType(MediaType.APPLICATION_JSON).content(VALID_PET))
                 .andExpect(status().isCreated());
+    }
+
+    @Test
+    void getMine_withoutToken_is401() throws Exception {
+        // Proves the /api/pets/mine rule is matched BEFORE GET /api/pets/** permitAll.
+        mockMvc.perform(get("/api/pets/mine"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().json("{\"error\":\"Authentication required\"}"));
+    }
+
+    @Test
+    void getMine_withJwt_is200() throws Exception {
+        when(petService.findMine(any(), anyInt(), anyInt()))
+                .thenReturn(new PageResponse<PetResponse>(List.of(), 0, 10, 0, 0));
+
+        mockMvc.perform(get("/api/pets/mine").with(jwt().jwt(j -> j.subject(USER_ID))))
+                .andExpect(status().isOk());
     }
 }
