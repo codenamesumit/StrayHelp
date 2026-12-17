@@ -129,7 +129,9 @@
   // resolves.
   async function loadPets() {
     clearError();
-    const response = await fetch(API_BASE);
+    // GET /api/pets is paginated (default size 10, max 50); ask for the
+    // max so the spike shows as many pets as possible on one page.
+    const response = await fetch(`${API_BASE}?size=50`);
     const body = await response.text();
 
     if (!response.ok) {
@@ -137,8 +139,10 @@
       return;
     }
 
-    const pets = JSON.parse(body);
-    renderPets(pets);
+    // Response is a PageResponse: { content, page, size, totalElements, totalPages }
+    // — the pets themselves are in "content".
+    const page = JSON.parse(body);
+    renderPets(page.content);
   }
 
   function renderPets(pets) {

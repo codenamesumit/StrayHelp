@@ -1,22 +1,27 @@
 package com.strayhelp.backend.controller;
 
+import com.strayhelp.backend.dto.PageResponse;
 import com.strayhelp.backend.dto.PetRequest;
 import com.strayhelp.backend.dto.PetResponse;
+import com.strayhelp.backend.dto.PetStatusRequest;
+import com.strayhelp.backend.model.PetStatus;
 import com.strayhelp.backend.service.PetService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -35,8 +40,22 @@ public class PetController {
     }
 
     @GetMapping
-    public List<PetResponse> getAll() {
-        return petService.getAll();
+    // GET /api/pets?status=REPORTED&species=dog&location=pune&page=0&size=10
+    // @RequestParam binds a query-string parameter to a method argument.
+    //   required = false -> parameter may be omitted (arrives as null)
+    //   defaultValue     -> used when the parameter is omitted
+    // Spring converts "REPORTED" to the PetStatus enum and "0" to int for us;
+    // a value it can't convert (status=FOO, page=abc) throws
+    // MethodArgumentTypeMismatchException -> 400 via GlobalExceptionHandler.
+    // @Min(0) on page is checked by Spring MVC's built-in method validation;
+    // page=-1 throws HandlerMethodValidationException -> also 400.
+    public PageResponse<PetResponse> search(
+            @RequestParam(required = false) PetStatus status,
+            @RequestParam(required = false) String species,
+            @RequestParam(required = false) String location,
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "10") int size) {
+        return petService.search(status, species, location, page, size);
     }
 
     @GetMapping("/{id}")
@@ -51,6 +70,13 @@ public class PetController {
     // (via PetNotFoundException + GlobalExceptionHandler) with no new wiring.
     public PetResponse updatePet(@PathVariable UUID id, @Valid @RequestBody PetRequest request) {
         return petService.updatePet(id, request);
+    }
+
+    @PatchMapping("/{id}/status")
+    // PATCH = partial update. Only the status changes, so the body is the
+    // tiny PetStatusRequest ({"status": "VERIFIED"}) instead of a full PetRequest.
+    public PetResponse updateStatus(@PathVariable UUID id, @Valid @RequestBody PetStatusRequest request) {
+        return petService.updateStatus(id, request.getStatus());
     }
 
     @DeleteMapping("/{id}")
